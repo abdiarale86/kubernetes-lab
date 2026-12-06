@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: lab
+  labels: { app: web }
+spec:
+  replicas: 3
+  selector:
+    matchLabels: { app: web }
+  template:
+    metadata:
+      labels: { app: web }
+    spec:
+      # Spread replicas evenly across worker nodes so one node failure
+      # only takes out a fraction of capacity.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: web }
+      containers:
+        - name: web
+          image: hashicorp/http-echo:1.0.0
+          args: ["-listen=:5678", "-text=web v1"]
+          ports: [{ containerPort: 5678 }]
+          resources:
+            requests: { cpu: 25m, memory: 16Mi }
+            limits: { memory: 32Mi }
+          readinessProbe:
+            httpGet: { path: /, port: 5678 }
+            periodSeconds: 3

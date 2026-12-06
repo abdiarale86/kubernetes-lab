@@ -1,0 +1,93 @@
+name: Lab
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  validate:
+    name: Validate manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kubeconform
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
+          sudo mv kubeconform /usr/local/bin/
+      - name: Validate
+        run: kubeconform -strict -summary exercises/*/*.yaml
+
+  e2e:
+    name: Run exercises on kind
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create 3-worker cluster
+        uses: helm/kind-action@v1
+        with:
+          config: kind-cluster.yaml
+          cluster_name: lab
+
+      - name: Namespace
+        run: |
+          kubectl create namespace lab
+          kubectl config set-context --current --namespace=lab
+
+      - name: 01 · Scale to 6 and spread across workers
+        run: |
+          kubectl apply -f exercises/01-scaling/deployment.yaml
+          kubectl rollout status deploy/web --timeout=120s
+          kubectl scale deploy/web --replicas=6
+          kubectl rollout status deploy/web --timeout=120s
+          kubectl get pods -o wide
+          nodes=$(kubectl get pods -l app=web -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | sort -u | wc -l)
+          echo "pods spread over $nodes nodes"; test "$nodes" -eq 3
+          kubectl delete -f exercises/01-scaling/deployment.yaml --wait
+
+      - name: 02 · Drain a node under a PodDisruptionBudget
+        run: |
+          kubectl apply -f exercises/02-drain-node/deployment.yaml -f exercises/02-drain-node/pdb.yaml
+          kubectl rollout status deploy/web --timeout=120s
+          kubectl drain lab-worker2 --ignore-daemonsets --delete-emptydir-data --timeout=180s
+          test -z "$(kubectl get pods -l app=web --field-selector spec.nodeName=lab-worker2 -o name)"
+          kubectl wait --for=condition=Available deploy/web --timeout=120s
+          kubectl uncordon lab-worker2
+          kubectl delete -f exercises/02-drain-node/deployment.yaml -f exercises/02-drain-node/pdb.yaml --wait
+
+      - name: 03 · Roll out v2, then roll back
+        run: |
+          kubectl apply -f exercises/03-rolling-update/deployment.yaml
+          kubectl rollout status deploy/web --timeout=120s
+          kubectl patch deployment web --type=json -p='[{"op":"replace","path":"/spec/template/spec/containers/0/args/1","value":"-text=web v2"}]'
+          kubectl rollout status deploy/web --timeout=120s
+          kubectl run probe --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- http://web | grep "web v2"
+          kubectl rollout undo deploy/web
+          kubectl rollout status deploy/web --timeout=120s
+          kubectl run probe --rm -i --restart=Never --image=busybox:1.36 -- wget -qO- http://web | grep "web v1"
+          kubectl delete -f exercises/03-rolling-update/deployment.yaml --wait
+
+      - name: 04 · Catch a CrashLoopBackOff and roll back
+        run: |
+          kubectl apply -f exercises/04-crashloop/deployment-good.yaml
+          kubectl rollout status deploy/web --timeout=120s
+          kubectl apply -f exercises/04-crashloop/deployment-bad.yaml
+          # the rollout must NOT complete
+          if kubectl rollout status deploy/web --timeout=45s; then echo "bad release went live"; exit 1; fi
+          bad=$(kubectl get pods -l app=web --sort-by=.metadata.creationTimestamp -o name | tail -1)
+          kubectl logs "$bad" --previous 2>/dev/null | grep "DATABASE_URL is not set" \
+            || kubectl logs "$bad" | grep "DATABASE_URL is not set"
+          # old pods kept serving the whole time
+          test "$(kubectl get deploy web -o jsonpath='{.status.availableReplicas}')" -ge 3
+          kubectl rollout undo deploy/web
+          kubectl rollout status deploy/web --timeout=120s
+
+      - name: Debug info on failure
+        if: failure()
+        run: |
+          kubectl get all,pdb -o wide
+          kubectl get events --sort-by=.lastTimestamp | tail -40

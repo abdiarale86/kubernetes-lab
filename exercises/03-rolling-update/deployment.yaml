@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: lab
+  labels: { app: web }
+  annotations:
+    kubernetes.io/change-cause: "v1"
+spec:
+  replicas: 3
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1          # create at most 1 extra pod during the rollout
+      maxUnavailable: 0    # never drop below 3 ready pods
+  minReadySeconds: 5       # a new pod must stay ready 5s before it counts
+  selector:
+    matchLabels: { app: web }
+  template:
+    metadata:
+      labels: { app: web }
+    spec:
+      containers:
+        - name: web
+          image: hashicorp/http-echo:1.0.0
+          args: ["-listen=:5678", "-text=web v1"]
+          ports: [{ containerPort: 5678 }]
+          resources:
+            requests: { cpu: 25m, memory: 16Mi }
+            limits: { memory: 32Mi }
+          readinessProbe:
+            httpGet: { path: /, port: 5678 }
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: lab
+spec:
+  selector: { app: web }
+  ports:
+    - port: 80
+      targetPort: 5678

@@ -1,0 +1,10 @@
+# Local lab cluster: 1 control plane + 3 workers.
+# Nodes are named lab-control-plane, lab-worker, lab-worker2, lab-worker3.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: lab
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker
+  - role: worker

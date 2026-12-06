@@ -1,0 +1,44 @@
+# The "bad release": someone renamed the ConfigMap key in the app config,
+# so DATABASE_URL never reaches the container.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: lab
+  labels: { app: web }
+  annotations:
+    kubernetes.io/change-cause: "bad config: env var missing"
+spec:
+  replicas: 3
+  strategy:
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: { app: web }
+  template:
+    metadata:
+      labels: { app: web }
+    spec:
+      containers:
+        - name: web
+          image: busybox:1.36
+          command: ["sh", "-c"]
+          args:
+            - |
+              if [ -z "$DATABASE_URL" ]; then
+                echo "Error: DATABASE_URL is not set" >&2
+                exit 1
+              fi
+              echo "connected to $DATABASE_URL"
+              mkdir -p /www && echo ok > /www/index.html
+              exec httpd -f -p 8080 -h /www
+          env:
+            - name: DB_URL            # wrong name: the app expects DATABASE_URL
+              valueFrom:
+                configMapKeyRef: { name: web-config, key: DATABASE_URL }
+          ports: [{ containerPort: 8080 }]
+          resources:
+            requests: { cpu: 10m, memory: 8Mi }
+            limits: { memory: 32Mi }
+          readinessProbe:
+            httpGet: { path: /, port: 8080 }
+            periodSeconds: 2

@@ -1,0 +1,11 @@
+# Never let voluntary disruptions (like a drain) take
+# the deployment below 4 ready replicas.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: web
+  namespace: lab
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels: { app: web }
